@@ -340,8 +340,10 @@ def guarded_common_upscale(*args, **kwargs):
 
 
 def guarded_hf_call(_fn, /, *args, **kwargs):
-    """为 HuggingFace 下载/模型加载函数默认注入 local_files_only=True，阻止离线环境联网阻塞。"""
+    """为 HuggingFace 下载/模型加载函数默认注入 local_files_only=True，阻止离线环境联网阻塞；
+    若本地缓存缺失目标模型，抛出包含具体模型名与配置方式的明确中文报错（继承 OSError 以兼容上游回退）。"""
     allow_online = os.environ.get("COMFYUI_OFFLINE_ALLOW_DOWNLOAD", "0") == "1"
+    injected_lfo = False
     if not allow_online and "local_files_only" not in kwargs:
         try:
             sig = inspect.signature(_fn)
@@ -351,9 +353,29 @@ def guarded_hf_call(_fn, /, *args, **kwargs):
             )
             if accepts_lfo:
                 kwargs["local_files_only"] = True
+                injected_lfo = True
         except (ValueError, TypeError):
             pass
-    return _fn(*args, **kwargs)
+    try:
+        return _fn(*args, **kwargs)
+    except Exception as exc:
+        if injected_lfo:
+            ename = type(exc).__name__
+            emsg = str(exc)
+            if (
+                "LocalEntryNotFound" in ename
+                or "local_files_only" in emsg
+                or "cannot find the requested files in the local cache" in emsg.lower()
+                or "not found in local cache" in emsg.lower()
+            ):
+                target = kwargs.get("repo_id") or kwargs.get("pretrained_model_name_or_path") or (args[0] if args else "<unknown>")
+                raise FileNotFoundError(
+                    f"[offline-node] 离线模式加载本地模型失败（已强制 local_files_only=True）："
+                    f"未在本地目录或 HuggingFace 缓存中找到 `{target}`。"
+                    f"请先将对应模型权重放置到本地模型目录或缓存目录（环境变量 `HF_HOME` / `HUGGINGFACE_HUB_CACHE`），"
+                    f"或在允许联网的环境设置 `COMFYUI_OFFLINE_ALLOW_DOWNLOAD=1` 后重试。原始错误：{emsg}"
+                ) from exc
+        raise
 
 
 def guarded_cuda_empty_cache():
