@@ -340,20 +340,85 @@ def guarded_common_upscale(*args, **kwargs):
 
 
 def guarded_hf_call(_fn, /, *args, **kwargs):
-    """为 HuggingFace 下载/模型加载函数默认注入 local_files_only=True，阻止离线环境联网阻塞。"""
+    """Keep model loads offline by default and explain missing local resources."""
     allow_online = os.environ.get("COMFYUI_OFFLINE_ALLOW_DOWNLOAD", "0") == "1"
+    injected_lfo = False
     if not allow_online and "local_files_only" not in kwargs:
         try:
-            sig = inspect.signature(_fn)
-            params = sig.parameters
+            params = inspect.signature(_fn).parameters
             accepts_lfo = "local_files_only" in params or any(
                 p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
             )
             if accepts_lfo:
                 kwargs["local_files_only"] = True
+                injected_lfo = True
         except (ValueError, TypeError):
             pass
-    return _fn(*args, **kwargs)
+    try:
+        return _fn(*args, **kwargs)
+    except (OSError, ValueError) as exc:
+        if kwargs.get("local_files_only") is True and _is_hf_model_missing(exc):
+            message = str(exc)
+            if "[ComfyUI 离线模型]" not in message:
+                hint = _hf_missing_model_hint(_fn, args, kwargs, injected_lfo)
+                if len(exc.args) == 1 and isinstance(exc.args[0], str):
+                    exc.args = (f"{exc.args[0]}\n{hint}",)
+                else:
+                    exc.add_note(hint)
+        raise
+
+
+def _is_hf_model_missing(exc):
+    for error in (exc, exc.__cause__):
+        error_type = type(error)
+        if (
+            error_type.__name__ == "LocalEntryNotFoundError"
+            and error_type.__module__.startswith("huggingface_hub.")
+        ):
+            return True
+    if type(exc) is not OSError:
+        return False
+    message = str(exc).lower()
+    return (
+        "does not appear to have a file named " in message
+        or "does not appear to have files named " in message
+        or (message.startswith("can't load tokenizer for ") and "path to a directory" in message)
+        or (message.startswith("can't load the configuration of ") and "config.json" in message)
+        or (message.startswith("cannot load model ") and "model is not cached locally" in message)
+    )
+
+
+def _hf_missing_model_hint(_fn, args, kwargs, injected_lfo):
+    target = (
+        kwargs.get("repo_id")
+        or kwargs.get("pretrained_model_name_or_path")
+        or (args[0] if args else None)
+    )
+    filename = kwargs.get("filename")
+    if filename is None and getattr(_fn, "__name__", "") == "hf_hub_download" and len(args) > 1:
+        filename = args[1]
+    details = []
+    for name, value in (
+        ("模型 ID 或路径", target),
+        ("filename", filename),
+        ("revision", kwargs.get("revision")),
+        ("subfolder", kwargs.get("subfolder")),
+        ("local_dir", kwargs.get("local_dir")),
+        ("cache_dir", kwargs.get("cache_dir")),
+    ):
+        if isinstance(value, (str, os.PathLike)) and value and "://" not in str(value):
+            details.append(f"{name}={str(value)!r}")
+    requested = f"（{', '.join(details)}）" if details else ""
+    hint = (
+        f"[ComfyUI 离线模型] 缺少本地模型文件{requested}。"
+        "请将所选版本的权重、配置及词表提前复制到上述本地目录，"
+        "或将完整 Hugging Face 缓存复制到 `HF_HUB_CACHE` 指定的目录"
+        "（例如 `HF_HUB_CACHE=/models/huggingface/hub`）。"
+        "节点支持本地模型路径时，可在模型选项中填写完整路径。"
+    )
+    if injected_lfo:
+        hint += "如需在联网环境预下载，可以设置 `COMFYUI_OFFLINE_ALLOW_DOWNLOAD=1` 后再加载。"
+    return hint
 
 
 def guarded_cuda_empty_cache():
