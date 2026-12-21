@@ -60,9 +60,26 @@ class AlignmentStreamAnalyzer:
         # using it for all layers slows things down too much. We can apply it to just one layer
         # by intercepting the kwargs and adding a forward hook (credit: jrm)
         self.last_aligned_attns = []
-        for i, (layer_idx, head_idx) in enumerate(LLAMA_ALIGNED_HEADS):
-            self.last_aligned_attns += [None]
-            self._add_attention_spy(tfmr, i, layer_idx, head_idx)
+        self._handles = []
+        self._config = getattr(tfmr, "config", None)
+        if hasattr(self._config, "output_attentions"):
+            self.original_output_attentions = self._config.output_attentions
+            self._config.output_attentions = True
+        try:
+            for i, (layer_idx, head_idx) in enumerate(LLAMA_ALIGNED_HEADS):
+                self.last_aligned_attns.append(None)
+                self._add_attention_spy(tfmr, i, layer_idx, head_idx)
+        except BaseException:
+            self.close()
+            raise
+
+    def close(self):
+        """Detach only this request's hooks from the cached transformer."""
+        while self._handles:
+            self._handles.pop().remove()
+        self.last_aligned_attns.clear()
+        if hasattr(self, "original_output_attentions"):
+            self._config.output_attentions = self.original_output_attentions
 
     def _add_attention_spy(self, tfmr, buffer_idx, layer_idx, head_idx):
         """
@@ -81,10 +98,7 @@ class AlignmentStreamAnalyzer:
 
         target_layer = tfmr.layers[layer_idx].self_attn
         # Register hook and store the handle
-        target_layer.register_forward_hook(attention_forward_hook)
-        if hasattr(tfmr, 'config') and hasattr(tfmr.config, 'output_attentions'):
-            self.original_output_attentions = tfmr.config.output_attentions
-            tfmr.config.output_attentions = True
+        self._handles.append(target_layer.register_forward_hook(attention_forward_hook))
 
     def step(self, logits, next_token=None):
         """
