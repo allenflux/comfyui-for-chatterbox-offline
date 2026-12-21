@@ -19,7 +19,7 @@ from einops import pack, rearrange, repeat
 from .utils.mask import add_optional_chunk_mask
 from .matcha.decoder import SinusoidalPosEmb, Block1D, ResnetBlock1D, Downsample1D, \
     TimestepEmbedding, Upsample1D
-from .matcha.transformer import BasicTransformerBlock
+from .matcha.s3_attention import BasicTransformerBlock
 from .utils.intmeanflow import get_intmeanflow_time_mixer
 
 

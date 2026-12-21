@@ -1,0 +1,53 @@
+{
+  "name": "resemble-perth",
+  "version": "1.0.1",
+  "project": "https://pypi.org/project/resemble-perth/1.0.1/",
+  "release_metadata": "https://pypi.org/pypi/resemble-perth/1.0.1/json",
+  "wheel": {
+    "url": "https://files.pythonhosted.org/packages/77/cc/73226dd776f8e9c2975f64f4efc22988fb37e5b185ba5cccd6f2e7196954/resemble_perth-1.0.1-py3-none-any.whl",
+    "filename": "resemble_perth-1.0.1-py3-none-any.whl",
+    "sha256": "65e9c37531b1a128a4a56226b75dece4521683cf3611b0b2a5ffe234f00c9342",
+    "bytes": 34404578
+  },
+  "license": {
+    "id": "MIT",
+    "file": "LICENSE",
+    "source": "resemble_perth-1.0.1.dist-info/licenses/LICENSE",
+    "sha256": "4543f6777abede354f09bc2ba6580bd475c364e7d6f39315bf9d315d033b48f4"
+  },
+  "external_checkpoint": {
+    "wheel_member": "perth/perth_net/pretrained/implicit/perth_net_250000.pth.tar",
+    "sha256": "a15bce457ebc53ce5e6c9c3f11df78cf7ee2bf9cdab0a798902135b4c4027670",
+    "bytes": 37429684,
+    "relative_to_comfyui": "models/tts/chatterbox/resembleai_multilingual/perth_net_250000.pth.tar"
+  },
+  "configuration": {
+    "file": "perth_net/perth_net_implicit/hparams.yaml",
+    "sha256": "c66e8f8ce5b09d100e719843a064d37a97c5aec13510824343bf4e096b3184db"
+  },
+  "integration": [
+    "Inference only, with package-relative imports and no CLI or dummy watermarker.",
+    "Read-only external checkpoint and explicit CPU weights-only loading after SHA-256 verification.",
+    "Native PyTorch STFT and ISTFT with checkpoint windows. Original encoder, decoder, config and spectral functions.",
+    "Mono sample rate conversion uses the system libsoxr at HQ if available. SciPy polyphase fallback. The detector always uses polyphase as in upstream.",
+    "No checkpoint, native library or dependency installer is included in this directory."
+  ],
+  "files_sha256": {
+    "LICENSE": "4543f6777abede354f09bc2ba6580bd475c364e7d6f39315bf9d315d033b48f4",
+    "__init__.py": "a4f92619a2a4f3e454bfd61d991ead5ccf1170087f94112dd3b16bb272cfc90f",
+    "perth_net/__init__.py": "4f534ba893c40a03119225e92c19bc8bd984fbc1e626a2c6b81863e3f97668be",
+    "perth_net/perth_net_implicit/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "perth_net/perth_net_implicit/audio_processor.py": "03874b34f693d6adbe71890d1b4bfb9f660ea172bbdecd8da28bcda958b9e2b0",
+    "perth_net/perth_net_implicit/checkpoint_manager.py": "a5faff38e3db4ed7a84e45bcf9a9bde735b42ddbf06c069ecdf0ad03a3633120",
+    "perth_net/perth_net_implicit/config.py": "e2f001e114e516f11cc2b8c093d12f3b186a7881f3a3fcd7d81c6ae9fbdf5b58",
+    "perth_net/perth_net_implicit/hparams.yaml": "c66e8f8ce5b09d100e719843a064d37a97c5aec13510824343bf4e096b3184db",
+    "perth_net/perth_net_implicit/model/__init__.py": "95a7e10765d8df2012539cf9501802df44af684960eedbd8d614f246cf4b99b5",
+    "perth_net/perth_net_implicit/model/decoder.py": "3d338d3edadc9b162f1084bd41eb833a0976667849d8e722548e08869079ec6c",
+    "perth_net/perth_net_implicit/model/encoder.py": "ba3c59ca2ebb5ad10f86fc5a6807b1678c98852aae1a3bdf959ca85ade94ef39",
+    "perth_net/perth_net_implicit/model/perth_net.py": "46bb4f0621c96af7d82e629382a487a676a299a4cd5574b18a7cddc747721d80",
+    "perth_net/perth_net_implicit/perth_watermarker.py": "a9ec4e0deb24b5b532fc4423eb9d0977a558493a7b696858fdc0e23ddc86efb2",
+    "perth_net/perth_net_implicit/utils.py": "b235d997b67f644c097a4b0c71d9c37678ea9f68af91f18b631cfdbc7c6a9a6c",
+    "resample.py": "aef051fc0c0f19365bfe89e0ff6db105713386207bdbf26d818b0b9eb4c37309",
+    "watermarker.py": "a6b4c2b35ecff3dfed3be28d9f15940c7722f683d2a64fff78c7c18c47bc7d90"
+  }
+}

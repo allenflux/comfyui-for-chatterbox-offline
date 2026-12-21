@@ -41,13 +41,15 @@
 
 在画布上添加 [Chatterbox TTS (Multilingual)](#node-1)。
 
-接入参考录音，输入台词并选择语言。先固定随机种子，只调节语气表现力，试听同一句话的不同读法，再选择合适的采样温度。
+输入台词并选择语言。默认音色无需参考录音。先固定随机种子，只调节语气表现力，试听同一句话的不同读法，再选择合适的采样温度。
 
-## 离线包的模型管理 · 1.1.0
+## 离线包的模型管理 · 1.1.1
 
 T3、S3Gen 和音色编码器由 ComfyUI 一起管理。每个请求结束或中断时，清理参考音色、重采样缓存和注意力钩子，模型返回 CPU。
 
-使用本地模型时仍需在执行环境提供 TorchAudio、librosa、diffusers、s3tokenizer、omegaconf、conformer 和带有 `PerthImplicitWatermarker` 的 `perth`。本次检查覆盖模型管理和异常清理。完整合成需单独核对这些依赖和权重。
+把 [6 个多语言模型文件和 1 个 Perth 水印文件](OFFLINE-RUNTIME.md) 放入 `models/tts/chatterbox/resembleai_multilingual/`。1.1.1 在加载前校验水印权重。缺失或摘要错误时会停止合成，不会联网下载。
+
+默认音色的中英文合成已在 RTX 5090 通过离线检查。两段音频都是 24 kHz 单声道，Whisper 转写与原句一致，均可检测到水印。测试未覆盖所有语言、声音克隆和长音频。详见[音频组件与许可](AUDIO-SOURCES.md)。
 
 [PR #1](https://github.com/allenflux/comfyui-for-chatterbox-offline/pull/1)
 
@@ -58,7 +60,7 @@ T3、S3Gen 和音色编码器由 ComfyUI 一起管理。每个请求结束或中
 先安装 [ComfyUI](https://github.com/Comfy-Org/ComfyUI) 和 `comfy-cli`，将 CLI 指向提供此版本的 Registry。
 
 ```bash
-comfy node install comfyui-for-chatterbox-offline@1.1.0 --mode local --no-deps --exit-on-fail
+comfy node install comfyui-for-chatterbox-offline@1.1.1 --mode local --no-deps --exit-on-fail
 ```
 
 `--no-deps` 会跳过依赖安装，运行时使用镜像和包中已有的依赖。重启 ComfyUI 后，双击画布搜索 `Chatterbox TTS (Multilingual)`。

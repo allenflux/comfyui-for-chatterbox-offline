@@ -23,7 +23,7 @@ from .modules.learned_pos_emb import LearnedPositionEmbeddings
 from .modules.cond_enc import T3CondEnc, T3Cond
 from .modules.t3_config import T3Config
 from .llama_configs import LLAMA_CONFIGS
-from .inference.t3_hf_backend import T3HuggingfaceBackend
+from .inference.t3_hf_backend import T3HuggingfaceBackend, cache_input_name, output_cache
 from .inference.alignment_stream_analyzer import AlignmentStreamAnalyzer
 from ..utils import AttrDict
 
@@ -70,11 +70,6 @@ class T3(nn.Module):
                 self.tfmr.set_attn_implementation("eager")
             if hasattr(self.tfmr.config, '_attn_implementation'):
                 self.tfmr.config._attn_implementation = "eager"
-            # Disable SDPA at PyTorch backend level
-            if hasattr(torch.backends, 'cuda') and hasattr(torch.backends.cuda, 'enable_flash_sdp'):
-                torch.backends.cuda.enable_flash_sdp(False)
-                torch.backends.cuda.enable_mem_efficient_sdp(False)
-                torch.backends.cuda.enable_math_sdp(True)
             logger.info("Forced eager attention for T3 transformer")
         except (AttributeError, Exception) as e:
             logger.warning(f"Could not fully configure eager attention: {e}")
@@ -268,12 +263,22 @@ class T3(nn.Module):
         """
         # Validate / sanitize inputs
         assert prepend_prompt_speech_tokens is None, "not implemented"
-        _ensure_BOT_EOT(text_tokens, self.hp)
         text_tokens = torch.atleast_2d(text_tokens).to(dtype=torch.long, device=self.device)
+        _ensure_BOT_EOT(text_tokens, self.hp)
+        if cfg_weight > 0 and text_tokens.size(0) == 1:
+            text_tokens = text_tokens.expand(2, -1)
+        if max_new_tokens is None:
+            max_new_tokens = self.hp.max_speech_tokens
+        if max_new_tokens < 1:
+            raise ValueError("max_new_tokens must be positive")
 
         # Default initial speech to a single start-of-speech token
         if initial_speech_tokens is None:
             initial_speech_tokens = self.hp.start_speech_token * torch.ones_like(text_tokens[:, :1])
+        else:
+            initial_speech_tokens = torch.atleast_2d(initial_speech_tokens).to(device=self.device, dtype=torch.long)
+            if initial_speech_tokens.size(0) == 1:
+                initial_speech_tokens = initial_speech_tokens.expand(text_tokens.size(0), -1)
 
         # Prepare custom input embeds
         embeds, len_cond = self.prepare_input_embeds(
@@ -283,67 +288,44 @@ class T3(nn.Module):
             cfg_weight=cfg_weight,
         )
 
-        # In order to use the standard HF generate method, we need to extend some methods to inject our custom logic
-        # Note the llama-specific logic. Other tfmr types can be added later.
-
-        self.compiled = False
-
-        # TODO? synchronize the expensive compile function
-        # with self.compile_lock:
-        if not self.compiled:
-            # Default to None for English models, only create for multilingual
-            alignment_stream_analyzer = None
-            try:
-                if self.hp.is_multilingual:
-                    alignment_stream_analyzer = AlignmentStreamAnalyzer(
-                        self.tfmr,
-                        None,
-                        text_tokens_slice=(len_cond, len_cond + text_tokens.size(-1)),
-                        alignment_layer_idx=9, # TODO: hparam or something?
-                        eos_idx=self.hp.stop_speech_token,
-                    )
-                    assert alignment_stream_analyzer.eos_idx == self.hp.stop_speech_token
-
-                patched_model = T3HuggingfaceBackend(
-                    config=self.cfg,
-                    llama=self.tfmr,
-                    speech_enc=self.speech_emb,
-                    speech_head=self.speech_head,
-                    alignment_stream_analyzer=alignment_stream_analyzer,
+        # The model is reused across requests. Attention hooks and the temporary
+        # backend must not survive a completed or interrupted decode.
+        analyzer = None
+        try:
+            if self.hp.is_multilingual:
+                analyzer = AlignmentStreamAnalyzer(
+                    self.tfmr,
+                    None,
+                    text_tokens_slice=(len_cond, len_cond + text_tokens.size(-1)),
+                    alignment_layer_idx=9,
+                    eos_idx=self.hp.stop_speech_token,
                 )
-                self.patched_model = patched_model
-                self.compiled = True
-            except BaseException:
-                # Until backend setup succeeds, the caller cannot reach the hooks.
-                if alignment_stream_analyzer is not None:
-                    alignment_stream_analyzer.close()
-                raise
+            self.patched_model = T3HuggingfaceBackend(
+                config=self.cfg,
+                llama=self.tfmr,
+                speech_enc=self.speech_emb,
+                speech_head=self.speech_head,
+                alignment_stream_analyzer=analyzer,
+            )
+            self.compiled = True
+            return self._sample(
+                embeds, max_new_tokens, temperature, top_p, min_p, repetition_penalty, cfg_weight
+            )
+        finally:
+            self.patched_model = None
+            self.compiled = False
+            if analyzer is not None:
+                analyzer.close()
 
-        # # Run normal generate method, which calls our custom extended methods
-        # return self.patched_model.generate(
-        #     inputs=initial_speech_tokens,
-        #     decoder_cond=embeds,
-        #     bos_token_id=self.hp.start_speech_token,
-        #     eos_token_id=(self.hp.stop_speech_token if stop_on_eos else -1),
-        #     pad_token_id=self.hp.stop_speech_token,
-        #     max_new_tokens=max_new_tokens or self.hp.max_speech_tokens,
-        #     num_return_sequences=num_return_sequences,
-        #     temperature=temperature,
-        #     min_p=min_p,
-        #     length_penalty=length_penalty,
-        #     repetition_penalty=repetition_penalty,
-        #     do_sample=do_sample,
-        #     # cache_implementation=None if not self.compiled else "static",
-        # )
-
+    def _sample(self, embeds, max_new_tokens, temperature, top_p, min_p, repetition_penalty, cfg_weight):
         device = embeds.device
 
         bos_token = torch.tensor([[self.hp.start_speech_token]], dtype=torch.long, device=device)
         bos_embed = self.speech_emb(bos_token)  # shape: (B, 1, embed_dim)
         bos_embed = bos_embed + self.speech_pos_emb.get_fixed_embedding(0)
 
-        # batch_size=2 for CFG
-        bos_embed = torch.cat([bos_embed, bos_embed])
+        # English without classifier-free guidance uses a single input row.
+        bos_embed = bos_embed.expand(embeds.size(0), -1, -1)
 
         # Combine condition and BOS token for the initial input
         inputs_embeds = torch.cat([embeds, bos_embed], dim=1)
@@ -353,31 +335,35 @@ class T3(nn.Module):
         predicted = []  # To store the predicted tokens
 
         # Instantiate the logits processors.
-        top_p_warper = TopPLogitsWarper(top_p=top_p)
         min_p_warper = MinPLogitsWarper(min_p=min_p)
         top_p_warper = TopPLogitsWarper(top_p=top_p)
         repetition_penalty_processor = RepetitionPenaltyLogitsProcessor(penalty=float(repetition_penalty))
 
-        # ---- Initial Forward Pass (no kv_cache yet) ----
+        # Modern eager Llama returns weights to the three alignment hooks
+        # directly. Requesting every layer's maps retains the full prefix for
+        # all layers and installs unrelated HF output-capture hooks.
+        collect_maps = self.hp.is_multilingual and cache_input_name(self.tfmr) == "past_key_values"
         output = self.patched_model(
             inputs_embeds=inputs_embeds,
-            past_key_values=None,
             use_cache=True,
-            output_attentions=True,
-            output_hidden_states=True,
+            output_attentions=collect_maps,
+            output_hidden_states=False,
             return_dict=True,
         )
         # Initialize kv_cache with the full context.
-        past = output.past_key_values
+        past = output_cache(output)
 
         # ---- Generation Loop using kv_cache ----
         for i in tqdm(range(max_new_tokens), desc="Sampling", dynamic_ncols=True):
             logits_step = output.logits[:, -1, :]
             # CFG combine  → (1, V)
-            cond   = logits_step[0:1, :]
-            uncond = logits_step[1:2, :]
-            cfg = torch.as_tensor(cfg_weight, device=cond.device, dtype=cond.dtype)
-            logits = cond + cfg * (cond - uncond)
+            cond = logits_step[0:1, :]
+            if cfg_weight > 0:
+                uncond = logits_step[1:2, :]
+                cfg = torch.as_tensor(cfg_weight, device=cond.device, dtype=cond.dtype)
+                logits = cond + cfg * (cond - uncond)
+            else:
+                logits = cond.clone()
             
             # Apply alignment stream analyzer integrity checks
             if self.patched_model.alignment_stream_analyzer is not None:
@@ -411,23 +397,26 @@ class T3(nn.Module):
                 logger.info(f"✅ EOS token detected! Stopping generation at step {i+1}")
                 break
 
-            # Get embedding for the new token.
+            if i + 1 == max_new_tokens:
+                continue
+
+            # The speech position restarts at zero, independently of cache length.
             next_token_embed = self.speech_emb(next_token)
             next_token_embed = next_token_embed + self.speech_pos_emb.get_fixed_embedding(i + 1)
 
             #  For CFG
-            next_token_embed = torch.cat([next_token_embed, next_token_embed])
+            next_token_embed = next_token_embed.expand(embeds.size(0), -1, -1)
 
             # Forward pass with only the new token and the cached past.
             output = self.patched_model(
                 inputs_embeds=next_token_embed,
-                past_key_values=past,
-                output_attentions=True,
-                output_hidden_states=True,
+                cache=past,
+                output_attentions=collect_maps,
+                output_hidden_states=False,
                 return_dict=True,
             )
             # Update the kv_cache.
-            past = output.past_key_values
+            past = output_cache(output)
 
         # Concatenate all predicted tokens along the sequence dimension.
         predicted_tokens = torch.cat(predicted, dim=1)  # shape: (B, num_tokens)
@@ -457,6 +446,7 @@ class T3(nn.Module):
         )
 
         generated_speech_tokens = []
+        cache_key = cache_input_name(self.tfmr)
 
         llm_outputs = self.tfmr(
             inputs_embeds=embeds,
@@ -464,7 +454,7 @@ class T3(nn.Module):
         )
 
         hidden_states = llm_outputs[0]
-        past_key_values = llm_outputs.past_key_values
+        past_key_values = output_cache(llm_outputs)
 
         speech_hidden = hidden_states[:, -1:]
         speech_logits = self.speech_head(speech_hidden)
@@ -481,12 +471,12 @@ class T3(nn.Module):
 
             llm_outputs = self.tfmr(
                 inputs_embeds=current_speech_embed,
-                past_key_values=past_key_values,
-                use_cache=True
+                use_cache=True,
+                **{cache_key: past_key_values},
             )
 
             hidden_states = llm_outputs[0]
-            past_key_values = llm_outputs.past_key_values
+            past_key_values = output_cache(llm_outputs)
             speech_logits = self.speech_head(hidden_states)
 
             input_ids = torch.cat(generated_speech_tokens, dim=1)

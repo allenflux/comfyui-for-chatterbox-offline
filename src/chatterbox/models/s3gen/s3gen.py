@@ -16,7 +16,7 @@ import logging
 
 import numpy as np
 import torch
-import torchaudio as ta
+from comfy.audio import resample as resample_tensor
 from typing import Optional
 
 from ..s3tokenizer import S3_SR, SPEECH_VOCAB_SIZE, S3Tokenizer
@@ -35,11 +35,6 @@ from .configs import CFM_PARAMS
 def drop_invalid_tokens(x):
     assert len(x.shape) <= 2 and x.shape[0] == 1, "only batch size of one allowed for now"
     return x[x < SPEECH_VOCAB_SIZE]
-
-
-# Resamplers contain device buffers. Keep them scoped to the reference audio.
-def get_resampler(src_sr, dst_sr, device):
-    return ta.transforms.Resample(src_sr, dst_sr).to(device)
 
 
 class S3Token2Mel(torch.nn.Module):
@@ -135,7 +130,7 @@ class S3Token2Mel(torch.nn.Module):
 
         ref_wav_24 = ref_wav
         if ref_sr != S3GEN_SR:
-            ref_wav_24 = get_resampler(ref_sr, S3GEN_SR, device)(ref_wav)
+            ref_wav_24 = resample_tensor(ref_wav, ref_sr, S3GEN_SR)
         ref_wav_24 = ref_wav_24.to(device=device, dtype=self.dtype)
 
         ref_mels_24 = self.mel_extractor(ref_wav_24).transpose(1, 2).to(dtype=self.dtype)
@@ -144,7 +139,7 @@ class S3Token2Mel(torch.nn.Module):
         # Resample to 16kHz
         ref_wav_16 = ref_wav
         if ref_sr != S3_SR:
-            ref_wav_16 = get_resampler(ref_sr, S3_SR, device)(ref_wav)
+            ref_wav_16 = resample_tensor(ref_wav, ref_sr, S3_SR)
 
         # Speaker embedding
         ref_x_vector = self.speaker_encoder.inference(ref_wav_16.to(dtype=self.dtype))

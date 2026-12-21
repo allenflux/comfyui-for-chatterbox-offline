@@ -8,10 +8,12 @@ import random
 import tempfile
 from contextlib import contextmanager
 from copy import copy
+from threading import Lock
 
 import numpy as np
 import torch
-import torchaudio
+from ._wave_io import save as save_reference_wave
+from ._offline_memory import check_allocation
 
 # Supported languages for the multilingual model
 SUPPORTED_LANGUAGES = {
@@ -42,55 +44,68 @@ SUPPORTED_LANGUAGES = {
 
 # Keep one CPU model for repeated requests. Never cache a CUDA model by device.
 _MODEL_CACHE = {}
+_MODEL_LOCK = Lock()
 
 
 @contextmanager
 def _inference_model(device):
     from comfy import model_management as mm
     from comfy.model_patcher import ModelPatcher
-    from .chatterbox_handler import (
-        DEFAULT_MTL_MODEL_PACK_NAME,
-        load_chatterbox_multilingual_tts_model,
-    )
-
-    if "cpu" not in _MODEL_CACHE:
-        _MODEL_CACHE["cpu"] = load_chatterbox_multilingual_tts_model(
-            DEFAULT_MTL_MODEL_PACK_NAME, "cpu"
-        )
-    model = _MODEL_CACHE["cpu"]
-    # The runtime wrapper and voice conditioning are not themselves Modules.
-    group = torch.nn.ModuleDict({"t3": model.t3, "s3gen": model.s3gen, "ve": model.ve})
-    cpu = torch.device("cpu")
-    patcher = ModelPatcher(group, device, cpu)
-    defaults = model.conds
     try:
-        if device.type != "cpu":
-            mm.load_models_gpu([patcher], force_full_load=True)
-        model.device = device
-        if defaults is not None:
-            # Generating with a user voice or a different emotion changes conds.
-            # Never overwrite the cached default conditioning.
-            conds = copy(defaults)
-            conds.t3 = copy(defaults.t3)
-            conds.gen = defaults.gen.copy()
-            model.conds = conds.to(device)
-        yield model
-    finally:
-        model.conds = defaults
-        model.device = cpu
+        from .chatterbox_handler import (
+            DEFAULT_MTL_MODEL_PACK_NAME,
+            load_chatterbox_multilingual_tts_model,
+        )
+    except (ImportError, OSError) as exc:
+        missing = getattr(exc, "name", None) or exc
+        raise RuntimeError(
+            f"ChatterboxTTS 缺少或无法加载 {missing}。请在离线镜像中预置与当前 Python、Torch "
+            "和 CUDA 匹配的依赖，详见包内 OFFLINE-RUNTIME.md。"
+        ) from exc
+
+    # One cached instance owns mutable voice conditioning and attention hooks.
+    # Serialize the whole request, including initial load and restoration.
+    with _MODEL_LOCK:
+        if "cpu" not in _MODEL_CACHE:
+            _MODEL_CACHE["cpu"] = load_chatterbox_multilingual_tts_model(
+                DEFAULT_MTL_MODEL_PACK_NAME, "cpu"
+            )
+        model = _MODEL_CACHE["cpu"]
+        # The runtime wrapper and voice conditioning are not themselves Modules.
+        group = torch.nn.ModuleDict({"t3": model.t3, "s3gen": model.s3gen, "ve": model.ve})
+        cpu = torch.device("cpu")
+        patcher = ModelPatcher(group, device, cpu)
+        defaults = model.conds
         try:
-            backend = getattr(model.t3, "patched_model", None)
-            if backend is not None:
-                model.t3.patched_model = None
-                model.t3.compiled = False
-                if backend.alignment_stream_analyzer is not None:
-                    backend.alignment_stream_analyzer.close()
+            if device.type != "cpu":
+                # Reserve headroom for the decoder, attention cache and vocoder.
+                mm.load_models_gpu([patcher], memory_required=2 << 30, force_full_load=True)
+                check_allocation(2 << 30, device, "Chatterbox decoder workspace")
+            model.device = device
+            if defaults is not None:
+                # Generating with a user voice or a different emotion changes conds.
+                # Never overwrite the cached default conditioning.
+                conds = copy(defaults)
+                conds.t3 = copy(defaults.t3)
+                conds.gen = defaults.gen.copy()
+                model.conds = conds.to(device)
+            yield model
         finally:
-            if patcher in mm.loaded_models():
-                mm.unload_model_and_clones(patcher)
-            else:
-                # Covers partial device transfers that were never registered.
-                group.cpu()
+            model.conds = defaults
+            model.device = cpu
+            try:
+                backend = getattr(model.t3, "patched_model", None)
+                if backend is not None:
+                    model.t3.patched_model = None
+                    model.t3.compiled = False
+                    if backend.alignment_stream_analyzer is not None:
+                        backend.alignment_stream_analyzer.close()
+            finally:
+                if patcher in mm.loaded_models():
+                    mm.unload_model_and_clones(patcher)
+                else:
+                    # Covers partial device transfers that were never registered.
+                    group.cpu()
 
 
 def set_seed(seed: int, device: str):
@@ -208,7 +223,6 @@ class ChatterboxTTSNode:
 
         # Handle reference audio
         audio_prompt_path = None
-        temp_file = None
 
         try:
             if reference_audio is not None:
@@ -224,12 +238,13 @@ class ChatterboxTTSNode:
                 if waveform.dim() == 3:
                     waveform = waveform.squeeze(0)  # Remove batch dimension
 
-                torchaudio.save(audio_prompt_path, waveform.cpu(), sample_rate)
+                check_allocation(waveform.numel() * 24, "cpu", "Chatterbox reference WAV")
+                save_reference_wave(audio_prompt_path, waveform, sample_rate)
 
             # Truncate text to max length
             text = text[:300]
 
-            print(f"[Chatterbox] Generating audio for: '{text[:50]}...'")
+            print("[Chatterbox] Generating audio")
             print(
                 f"[Chatterbox] Language: {language_code}, Exaggeration: {exaggeration}, CFG: {cfg_weight}"
             )
@@ -267,10 +282,10 @@ class ChatterboxTTSNode:
 
         finally:
             # Clean up temp file
-            if temp_file is not None:
+            if audio_prompt_path is not None:
                 try:
-                    os.unlink(temp_file.name)
-                except Exception:
+                    os.unlink(audio_prompt_path)
+                except FileNotFoundError:
                     pass
 
 

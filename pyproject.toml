@@ -1,7 +1,7 @@
 [project]
 name = "comfyui-for-chatterbox-offline"
 description = "Offline-ready, memory-guarded repackaging of ComfyUI-For-ChatterBox with zero startup pip/network side effects and preflight RAM/VRAM OOM guards."
-version = "1.0.4"
+version = "1.1.1"
 license = { file = "LICENSE" }
 dependencies = []
 
@@ -10,6 +10,6 @@ Repository = "https://github.com/allenflux/comfyui-for-chatterbox-offline"
 Upstream = "https://github.com/lufei-monkey/ComfyUI-For-ChatterBox-main.git"
 
 [tool.comfy]
-PublisherId = "thirdparty"
+PublisherId = "allenflux"
 DisplayName = "ComfyUI-For-ChatterBox (Offline)"
 Icon = ""

@@ -14,9 +14,9 @@ def _load_offline_mem_helper():
 _om = _load_offline_mem_helper()
 from pathlib import Path
 
-import librosa
+from ._audio import load_audio
 import torch
-import perth
+from ..._vendor import perth
 from huggingface_hub import hf_hub_download
 from safetensors.torch import load_file
 
@@ -89,7 +89,7 @@ class ChatterboxVC:
 
     def set_target_voice(self, wav_fpath):
         ## Load reference wav
-        s3gen_ref_wav, _sr = librosa.load(wav_fpath, sr=S3GEN_SR)
+        s3gen_ref_wav, _sr = load_audio(wav_fpath, sr=S3GEN_SR)
 
         s3gen_ref_wav = s3gen_ref_wav[:self.DEC_COND_LEN]
         self.ref_dict = self.s3gen.embed_ref(s3gen_ref_wav, S3GEN_SR, device=self.device)
@@ -105,7 +105,7 @@ class ChatterboxVC:
             assert self.ref_dict is not None, "Please `prepare_conditionals` first or specify `target_voice_path`"
 
         with torch.inference_mode():
-            audio_16, _ = librosa.load(audio, sr=S3_SR)
+            audio_16, _ = load_audio(audio, sr=S3_SR)
             audio_16 = torch.from_numpy(audio_16).float().to(self.device)[None, ]
 
             s3_tokens, _ = self.s3gen.tokenizer(audio_16)

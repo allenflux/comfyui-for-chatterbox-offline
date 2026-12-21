@@ -93,8 +93,8 @@ class AlignmentStreamAnalyzer:
             - `attn_output` has shape [B, H, T0, T0] for the 0th entry, and [B, H, 1, T0+i] for the rest i-th.
             """
             if isinstance(output, tuple) and len(output) > 1 and output[1] is not None:
-                step_attention = output[1].cpu()  # (B, n_heads, T0, Ti)
-                self.last_aligned_attns[buffer_idx] = step_attention[0, head_idx]  # (T0, Ti)
+                # Keep only this head, without pinning the entire attention tensor.
+                self.last_aligned_attns[buffer_idx] = output[1][0, head_idx].detach().to("cpu", copy=True)
 
         target_layer = tfmr.layers[layer_idx].self_attn
         # Register hook and store the handle

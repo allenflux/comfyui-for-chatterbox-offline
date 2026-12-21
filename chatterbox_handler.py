@@ -21,15 +21,7 @@ import numpy as np
 import folder_paths
 from huggingface_hub import hf_hub_download, snapshot_download
 
-# Add src directory to path for local chatterbox import
-current_dir = os.path.dirname(os.path.abspath(__file__))
-src_dir = os.path.join(current_dir, "src")
-if src_dir not in sys.path:
-    sys.path.insert(0, src_dir)
-
-from chatterbox.tts import ChatterboxTTS
-from chatterbox.vc import ChatterboxVC
-from chatterbox.mtl_tts import ChatterboxMultilingualTTS, SUPPORTED_LANGUAGES
+from .src.chatterbox.mtl_tts import ChatterboxMultilingualTTS, SUPPORTED_LANGUAGES
 
 logger = logging.getLogger(__name__)
 
@@ -144,6 +136,7 @@ def load_chatterbox_tts_model(model_pack_name, device):
 
     try:
         logger.info(f"Loading Chatterbox TTS model from {ckpt_dir} onto {device}")
+        from .src.chatterbox.tts import ChatterboxTTS
         tts_model = ChatterboxTTS.from_local(ckpt_dir, device=device)
         return tts_model
     except Exception as e:
@@ -156,11 +149,13 @@ def load_chatterbox_multilingual_tts_model(model_pack_name, device):
     if not ckpt_dir:
         raise ValueError(f"Invalid model_pack_name: {model_pack_name}")
     
-    if not download_chatterbox_model_pack_if_missing(model_pack_name, is_multilingual=True):
-        logger.warning(f"Not all model files could be verified for '{model_pack_name}'. Loading may fail.")
-        
-    if not os.path.isdir(ckpt_dir):
-        raise FileNotFoundError(f"Model pack directory '{model_pack_name}' not found at '{ckpt_dir}'.")
+    required = (*CHATTERBOX_MTL_FILES_TO_DOWNLOAD, "perth_net_250000.pth.tar")
+    missing = [f for f in required if not os.path.isfile(os.path.join(ckpt_dir, f))]
+    if missing:
+        raise FileNotFoundError(f"ChatterboxTTS requires local files in {ckpt_dir}: {', '.join(missing)}")
+    # State dictionaries, initialized model and S3 generation work buffers.
+    weight_bytes = sum(os.stat(os.path.join(ckpt_dir, f)).st_size for f in required)
+    _om.check_allocation(2 * weight_bytes + (1 << 30), "cpu", "Chatterbox multilingual load")
 
     try:
         logger.info(f"Loading Chatterbox Multilingual TTS model from {ckpt_dir} onto {device}")
@@ -186,6 +181,7 @@ def load_chatterbox_vc_model(model_pack_name, device):
 
     try:
         logger.info(f"Loading Chatterbox VC model from {ckpt_dir} onto {device}")
+        from .src.chatterbox.vc import ChatterboxVC
         vc_model = ChatterboxVC.from_local(ckpt_dir, device=device)
         return vc_model
     except Exception as e:

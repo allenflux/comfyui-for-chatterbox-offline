@@ -41,16 +41,18 @@ Nodes · [Chatterbox TTS (Multilingual)](#node-1)
 
 Start with [Chatterbox TTS (Multilingual)](#node-1).
 
-1. Connect a reference recording.
+1. Leave the reference input empty for the default voice.
 2. Enter dialogue and select a language.
 3. Adjust vocal expressiveness.
 4. Listen to the generated speech.
 
-## Model management in the offline package · 1.1.0
+## Model management in the offline package · 1.1.1
 
 ComfyUI manages T3, S3Gen and the voice encoder together. Inference releases per-request conditioning, resampling caches and attention hooks on completion or interruption. The model returns to the CPU.
 
-For synthesis, provision TorchAudio, librosa, diffusers, s3tokenizer, omegaconf, conformer and a `perth` package with `PerthImplicitWatermarker`. The lifecycle tests cover placement and exception handling. Check the dependencies and weights separately for full synthesis.
+Put the [six multilingual files and one Perth checkpoint](OFFLINE-RUNTIME.md) in `models/tts/chatterbox/resembleai_multilingual/`. The node checks the watermark model digest before loading and stops if the file is absent or damaged. It does not download missing weights.
+
+English and Chinese default-voice synthesis passed offline on an RTX 5090. Both outputs were 24 kHz mono, contained detectable watermarks, and matched the input text on Whisper transcription. Other languages, cloning and long-form audio have separate validation needs. See [audio components and licenses](AUDIO-SOURCES.md).
 
 [PR #1](https://github.com/allenflux/comfyui-for-chatterbox-offline/pull/1)
 
@@ -61,7 +63,7 @@ For synthesis, provision TorchAudio, librosa, diffusers, s3tokenizer, omegaconf,
 Install [ComfyUI](https://github.com/Comfy-Org/ComfyUI) and `comfy-cli`, then configure the CLI to use the registry that hosts this version.
 
 ```bash
-comfy node install comfyui-for-chatterbox-offline@1.1.0 --mode local --no-deps --exit-on-fail
+comfy node install comfyui-for-chatterbox-offline@1.1.1 --mode local --no-deps --exit-on-fail
 ```
 
 `--no-deps` skips dependency installation. The package uses the libraries in the image and the bundle. Restart ComfyUI, double-click the canvas and search for `Chatterbox TTS (Multilingual)`.

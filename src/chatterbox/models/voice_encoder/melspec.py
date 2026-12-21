@@ -2,13 +2,13 @@ from functools import lru_cache
 
 from scipy import signal
 import numpy as np
-import librosa
+from ..._audio import mel_filters, stft
 
 
 @lru_cache()
 def mel_basis(hp):
     assert hp.fmax <= hp.sample_rate // 2
-    return librosa.filters.mel(
+    return mel_filters(
         sr=hp.sample_rate,
         n_fft=hp.n_fft,
         n_mels=hp.num_mels,
@@ -54,7 +54,7 @@ def melspectrogram(wav, hp, pad=True):
 def _stft(y, hp, pad=True):
     # NOTE: after 0.8, pad mode defaults to constant, setting this to reflect for
     #   historical consistency and streaming-version consistency
-    return librosa.stft(
+    return stft(
         y,
         n_fft=hp.n_fft,
         hop_length=hp.hop_size,

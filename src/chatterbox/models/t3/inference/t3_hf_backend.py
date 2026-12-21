@@ -1,18 +1,38 @@
-from typing import Optional
+from inspect import signature
 
 import torch
-from torch import nn as nn
-from transformers import LlamaConfig, LlamaModel, LlamaPreTrainedModel, GenerationMixin
+from transformers import LlamaConfig, LlamaModel, GenerationMixin
+from transformers.models.llama.modeling_llama import LlamaPreTrainedModel
 from transformers.modeling_outputs import CausalLMOutputWithCrossAttentions
 
 
-class T3HuggingfaceBackend(LlamaPreTrainedModel, GenerationMixin):
-    """
-    Override some HuggingFace interface methods so we can use the standard `generate` method with our
-    custom embedding / logit layers.
+# New Transformers releases use "cache" for both model arguments and outputs.
+# Detect the two interfaces independently, without monkeypatching Transformers.
+_OUTPUT_CACHE_KEY = ("cache" if "cache" in CausalLMOutputWithCrossAttentions.__dataclass_fields__
+                     else "past_key_values")
 
-    NOTE: need to extend "*PreTrainedModel" to avoid re-initializing weights!
-    """
+
+def cache_input_name(model):
+    return "cache" if "cache" in signature(model.forward).parameters else "past_key_values"
+
+
+def output_cache(output):
+    if hasattr(output, "cache"):
+        return output.cache
+    return output.past_key_values
+
+
+def _has_tokens(cache):
+    if cache is None:
+        return False
+    if hasattr(cache, "get_seq_length"):
+        # An empty DynamicCache may already have one layer per decoder block.
+        return cache.get_seq_length() > 0
+    return len(cache) > 0 and cache[0][0].shape[-2] > 0
+
+
+class T3HuggingfaceBackend(LlamaPreTrainedModel, GenerationMixin):
+    """Use the existing Llama weights with the T3 speech embeddings and head."""
 
     def __init__(
         self,
@@ -29,88 +49,57 @@ class T3HuggingfaceBackend(LlamaPreTrainedModel, GenerationMixin):
         self.model = llama
         self.speech_enc = speech_enc
         self.speech_head = speech_head
-        self._added_cond = False
+        self._cache_key = cache_input_name(llama)
         self.alignment_stream_analyzer = alignment_stream_analyzer
 
     @torch.inference_mode()
     def prepare_inputs_for_generation(
-        self, input_ids: torch.Tensor, decoder_cond: torch.Tensor, use_cache: bool, past_key_values=None,
-        # This argument was introduced in some recent version of transformers (>=4.29.1)
-        cache_position=None
+        self, input_ids: torch.Tensor, decoder_cond: torch.Tensor, use_cache=True,
+        past_key_values=None, cache_position=None, cache=None, **kwargs
     ):
-        """
-        This is a method used by huggingface's generate() method.
-        Overridden here to apply our custom speech token embedding layer.
-
-        :param input_ids: (B, S) int64 tensors of input tokens.
-        :param decoder_cond: (B, T, C) float32 tensor of conditioning (prefixed to <input_embeds>)
-        """
-
-        # Make use of the kv cache: only the last input ID is new, we trim away all the ones before
+        """Apply conditioning on every fresh sequence, including an empty cache."""
+        if cache is None:
+            cache = past_key_values
         if not use_cache:
-            past_key_values = None
-        if past_key_values is not None:
-            input_ids = input_ids[:, -1:]
-
-        # custom speech token embedding layer
-        inputs_embeds = self.speech_enc(input_ids)
-
-        # prefix decoder conditioning if applicable
-        if not self._added_cond:
-            assert past_key_values is not None # should be first step
+            cache = None
+        prefill = not _has_tokens(cache)
+        inputs_embeds = self.speech_enc(input_ids if prefill else input_ids[:, -1:])
+        if prefill:
             if decoder_cond.size(0) != inputs_embeds.size(0):
                 decoder_cond = decoder_cond.expand(inputs_embeds.size(0), -1, -1)
             inputs_embeds = torch.cat([decoder_cond, inputs_embeds], dim=1)
-            self._added_cond = True
-
-        return {
-            "inputs_embeds": inputs_embeds,
-            "past_key_values": past_key_values,
-            "use_cache": use_cache,
-        }
+        return {"inputs_embeds": inputs_embeds, self._cache_key: cache, "use_cache": use_cache}
 
     @torch.inference_mode()
     def forward(
         self,
         inputs_embeds: torch.Tensor,
-        past_key_values: Optional[torch.Tensor]=None,
+        past_key_values=None,
         use_cache=True,
         output_attentions=False,
         output_hidden_states=True,
         return_dict=True,
+        cache=None,
     ):
-        """
-        This is a method used by huggingface's generate() method.
-        Overridden here to apply our custom layer norm and speech logit projection layers.
+        if cache is None:
+            cache = past_key_values
+        if inputs_embeds.size(1) != 1 and _has_tokens(cache):
+            raise ValueError("Cached T3 inference expects one new speech token per step")
 
-        :param inputs_embeds: (B, S, C) float32 tensor of conditioning inputs. If past key values are given,
-        S should be 1.
-        """
-        is_large_input = inputs_embeds.size(1) != 1
-        has_cache = past_key_values is not None and len(past_key_values) > 0
-        assert not (is_large_input and has_cache)
-        assert return_dict
-        assert output_hidden_states
-
+        # Llama computes absolute RoPE positions from the number of cached tokens.
+        # Its positions include the conditioning prefix, unlike T3 speech indices.
         tfmr_out = self.model(
             inputs_embeds=inputs_embeds,
-            past_key_values=past_key_values,
             use_cache=use_cache,
             output_attentions=output_attentions,
             output_hidden_states=output_hidden_states,
             return_dict=True,
+            **{self._cache_key: cache},
         )
-        hidden_states = tfmr_out.hidden_states[-1]  # (B, seq, dim)
-
-        logits = self.speech_head(hidden_states)
-        # assert inputs_embeds.size(0) == 1 # (disabled for CFG)
-
-        # NOTE: hallucination handler may modify logits to force emit an EOS token
-        # logits = self.alignment_stream_analyzer.step(logits)
-
-        return CausalLMOutputWithCrossAttentions(
-            logits=logits,
-            past_key_values=tfmr_out.past_key_values,
+        result = CausalLMOutputWithCrossAttentions(
+            logits=self.speech_head(tfmr_out.last_hidden_state),
             hidden_states=tfmr_out.hidden_states,
             attentions=tfmr_out.attentions,
+            **{_OUTPUT_CACHE_KEY: output_cache(tfmr_out)},
         )
+        return result if return_dict else result.to_tuple()

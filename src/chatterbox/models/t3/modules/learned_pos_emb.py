@@ -16,7 +16,9 @@ class LearnedPositionEmbeddings(nn.Module):
         Returns positional embeddings for index 0 up to the length of x
         """
         sl = x.shape[1]
-        return self.emb(torch.arange(0, sl, device=x.device))
+        if sl > self.emb.num_embeddings:
+            raise ValueError(f"T3 sequence length {sl} exceeds the {self.emb.num_embeddings} learned positions")
+        return self.emb(torch.arange(sl, device=self.emb.weight.device))
 
     def get_fixed_embedding(self, idx: 'Union[int, Tensor]'):
         """
@@ -25,6 +27,8 @@ class LearnedPositionEmbeddings(nn.Module):
         Returns:
             positional embeddings for given indices, shape (B, T, dim), ie (1, 1, dim) for int input
         """
+        if isinstance(idx, int) and not 0 <= idx < self.emb.num_embeddings:
+            raise ValueError(f"T3 position {idx} is outside the {self.emb.num_embeddings} learned positions")
         device = self.emb.weight.device
         idx = idx.to(device) if torch.is_tensor(idx) else torch.tensor(idx, device=device)
         idx = torch.atleast_2d(idx)

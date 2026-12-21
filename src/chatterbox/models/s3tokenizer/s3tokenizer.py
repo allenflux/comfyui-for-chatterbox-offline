@@ -1,11 +1,11 @@
 from typing import List, Tuple
 
 import numpy as np
-import librosa
+from ..._audio import mel_filters
 import torch
 import torch.nn.functional as F
-from s3tokenizer.utils import padding
-from s3tokenizer.model_v2 import (
+from ._vendor.utils import padding
+from ._vendor.model_v2 import (
     S3TokenizerV2,
     ModelConfig,
 )
@@ -36,7 +36,7 @@ class S3Tokenizer(S3TokenizerV2):
         super().__init__(name)
 
         self.n_fft = 400
-        _mel_filters = librosa.filters.mel(
+        _mel_filters = mel_filters(
             sr=S3_SR,
             n_fft=self.n_fft,
             n_mels=config.n_mels
