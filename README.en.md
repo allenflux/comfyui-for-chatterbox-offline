@@ -46,6 +46,14 @@ Start with [Chatterbox TTS (Multilingual)](#node-1).
 3. Adjust vocal expressiveness.
 4. Listen to the generated speech.
 
+## Model management in the offline package · 1.1.0
+
+ComfyUI manages T3, S3Gen and the voice encoder together. Inference releases per-request conditioning, resampling caches and attention hooks on completion or interruption. The model returns to the CPU.
+
+For synthesis, provision TorchAudio, librosa, diffusers, s3tokenizer, omegaconf, conformer and a `perth` package with `PerthImplicitWatermarker`. The lifecycle tests cover placement and exception handling. Check the dependencies and weights separately for full synthesis.
+
+[PR #1](https://github.com/allenflux/comfyui-for-chatterbox-offline/pull/1)
+
 <a name="install"></a>
 
 ## Installation
@@ -53,12 +61,12 @@ Start with [Chatterbox TTS (Multilingual)](#node-1).
 Install [ComfyUI](https://github.com/Comfy-Org/ComfyUI) and `comfy-cli`, then configure the CLI to use the registry that hosts this version.
 
 ```bash
-comfy node install comfyui-for-chatterbox-offline@1.0.9 --mode local --no-deps --exit-on-fail
+comfy node install comfyui-for-chatterbox-offline@1.1.0 --mode local --no-deps --exit-on-fail
 ```
 
 `--no-deps` skips dependency installation. The package uses the libraries in the image and the bundle. Restart ComfyUI, double-click the canvas and search for `Chatterbox TTS (Multilingual)`.
 
-Reference environment · Linux x86_64 · Python 3.12 · ComfyUI 0.48.1
+Reference environment · Linux x86_64 · Python 3.12 · ComfyUI 0.49.0
 
 <a name="ports"></a>
 

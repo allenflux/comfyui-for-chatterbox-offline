@@ -293,25 +293,31 @@ class T3(nn.Module):
         if not self.compiled:
             # Default to None for English models, only create for multilingual
             alignment_stream_analyzer = None
-            if self.hp.is_multilingual:
-                alignment_stream_analyzer = AlignmentStreamAnalyzer(
-                    self.tfmr,
-                    None,
-                    text_tokens_slice=(len_cond, len_cond + text_tokens.size(-1)),
-                    alignment_layer_idx=9, # TODO: hparam or something?
-                    eos_idx=self.hp.stop_speech_token,
-                )
-                assert alignment_stream_analyzer.eos_idx == self.hp.stop_speech_token
+            try:
+                if self.hp.is_multilingual:
+                    alignment_stream_analyzer = AlignmentStreamAnalyzer(
+                        self.tfmr,
+                        None,
+                        text_tokens_slice=(len_cond, len_cond + text_tokens.size(-1)),
+                        alignment_layer_idx=9, # TODO: hparam or something?
+                        eos_idx=self.hp.stop_speech_token,
+                    )
+                    assert alignment_stream_analyzer.eos_idx == self.hp.stop_speech_token
 
-            patched_model = T3HuggingfaceBackend(
-                config=self.cfg,
-                llama=self.tfmr,
-                speech_enc=self.speech_emb,
-                speech_head=self.speech_head,
-                alignment_stream_analyzer=alignment_stream_analyzer,
-            )
-            self.patched_model = patched_model
-            self.compiled = True
+                patched_model = T3HuggingfaceBackend(
+                    config=self.cfg,
+                    llama=self.tfmr,
+                    speech_enc=self.speech_emb,
+                    speech_head=self.speech_head,
+                    alignment_stream_analyzer=alignment_stream_analyzer,
+                )
+                self.patched_model = patched_model
+                self.compiled = True
+            except BaseException:
+                # Until backend setup succeeds, the caller cannot reach the hooks.
+                if alignment_stream_analyzer is not None:
+                    alignment_stream_analyzer.close()
+                raise
 
         # # Run normal generate method, which calls our custom extended methods
         # return self.patched_model.generate(
