@@ -17,7 +17,6 @@ import logging
 import numpy as np
 import torch
 import torchaudio as ta
-from functools import lru_cache
 from typing import Optional
 
 from ..s3tokenizer import S3_SR, SPEECH_VOCAB_SIZE, S3Tokenizer
@@ -38,8 +37,7 @@ def drop_invalid_tokens(x):
     return x[x < SPEECH_VOCAB_SIZE]
 
 
-# TODO: global resampler cache
-@lru_cache(100)
+# Resamplers contain device buffers. Keep them scoped to the reference audio.
 def get_resampler(src_sr, dst_sr, device):
     return ta.transforms.Resample(src_sr, dst_sr).to(device)
 

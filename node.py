@@ -6,6 +6,8 @@ Provides voice cloning and text-to-speech synthesis with 23 language support.
 import os
 import random
 import tempfile
+from contextlib import contextmanager
+from copy import copy
 
 import numpy as np
 import torch
@@ -38,41 +40,57 @@ SUPPORTED_LANGUAGES = {
     "zh": "Chinese",
 }
 
-# Global model cache
+# Keep one CPU model for repeated requests. Never cache a CUDA model by device.
 _MODEL_CACHE = {}
 
 
-def get_device():
-    """Get the appropriate device for inference."""
-    if torch.cuda.is_available():
-        return "cuda"
-    elif hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
-        return "mps"
-    return "cpu"
+@contextmanager
+def _inference_model(device):
+    from comfy import model_management as mm
+    from comfy.model_patcher import ModelPatcher
+    from .chatterbox_handler import (
+        DEFAULT_MTL_MODEL_PACK_NAME,
+        load_chatterbox_multilingual_tts_model,
+    )
 
-
-def get_or_load_model(device=None):
-    """Load and cache the Chatterbox model."""
-    global _MODEL_CACHE
-
-    if device is None:
-        device = get_device()
-
-    cache_key = f"chatterbox_mtl_{device}"
-
-    if cache_key not in _MODEL_CACHE:
-        from .chatterbox_handler import (
-            load_chatterbox_multilingual_tts_model,
-            DEFAULT_MTL_MODEL_PACK_NAME,
+    if "cpu" not in _MODEL_CACHE:
+        _MODEL_CACHE["cpu"] = load_chatterbox_multilingual_tts_model(
+            DEFAULT_MTL_MODEL_PACK_NAME, "cpu"
         )
-
-        print(f"[Chatterbox] Loading multilingual model on {device}...")
-        _MODEL_CACHE[cache_key] = load_chatterbox_multilingual_tts_model(
-            DEFAULT_MTL_MODEL_PACK_NAME, device
-        )
-        print("[Chatterbox] Model loaded successfully.")
-
-    return _MODEL_CACHE[cache_key]
+    model = _MODEL_CACHE["cpu"]
+    # The runtime wrapper and voice conditioning are not themselves Modules.
+    group = torch.nn.ModuleDict({"t3": model.t3, "s3gen": model.s3gen, "ve": model.ve})
+    cpu = torch.device("cpu")
+    patcher = ModelPatcher(group, device, cpu)
+    defaults = model.conds
+    try:
+        if device.type != "cpu":
+            mm.load_models_gpu([patcher], force_full_load=True)
+        model.device = device
+        if defaults is not None:
+            # Generating with a user voice or a different emotion changes conds.
+            # Never overwrite the cached default conditioning.
+            conds = copy(defaults)
+            conds.t3 = copy(defaults.t3)
+            conds.gen = defaults.gen.copy()
+            model.conds = conds.to(device)
+        yield model
+    finally:
+        model.conds = defaults
+        model.device = cpu
+        try:
+            backend = getattr(model.t3, "patched_model", None)
+            if backend is not None:
+                model.t3.patched_model = None
+                model.t3.compiled = False
+                if backend.alignment_stream_analyzer is not None:
+                    backend.alignment_stream_analyzer.close()
+        finally:
+            if patcher in mm.loaded_models():
+                mm.unload_model_and_clones(patcher)
+            else:
+                # Covers partial device transfers that were never registered.
+                group.cpu()
 
 
 def set_seed(seed: int, device: str):
@@ -185,34 +203,29 @@ class ChatterboxTTSNode:
         # Extract language code from selection (e.g., "en (English)" -> "en")
         language_code = language.split(" ")[0]
 
-        # Get device and model
-        device = get_device()
-        model = get_or_load_model(device)
-
-        # Set seed for reproducibility
-        if seed != 0:
-            set_seed(seed, device)
+        from comfy.model_management import get_torch_device
+        device = get_torch_device()
 
         # Handle reference audio
         audio_prompt_path = None
         temp_file = None
 
-        if reference_audio is not None:
-            # ComfyUI AUDIO format: {"waveform": tensor, "sample_rate": int}
-            waveform = reference_audio["waveform"]
-            sample_rate = reference_audio["sample_rate"]
-
-            # Save to temp file for the model
-            temp_file = tempfile.NamedTemporaryFile(suffix=".wav", delete=False)
-            audio_prompt_path = temp_file.name
-
-            # Ensure waveform is in correct format [channels, samples]
-            if waveform.dim() == 3:
-                waveform = waveform.squeeze(0)  # Remove batch dimension
-
-            torchaudio.save(audio_prompt_path, waveform.cpu(), sample_rate)
-
         try:
+            if reference_audio is not None:
+                # ComfyUI AUDIO format: {"waveform": tensor, "sample_rate": int}
+                waveform = reference_audio["waveform"]
+                sample_rate = reference_audio["sample_rate"]
+
+                # Save to temp file for the model
+                with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as temp_file:
+                    audio_prompt_path = temp_file.name
+
+                # Ensure waveform is in correct format [channels, samples]
+                if waveform.dim() == 3:
+                    waveform = waveform.squeeze(0)  # Remove batch dimension
+
+                torchaudio.save(audio_prompt_path, waveform.cpu(), sample_rate)
+
             # Truncate text to max length
             text = text[:300]
 
@@ -227,14 +240,18 @@ class ChatterboxTTSNode:
                 print("[Chatterbox] Using default voice")
 
             # Generate audio
-            wav = model.generate(
-                text,
-                language_id=language_code,
-                audio_prompt_path=audio_prompt_path,
-                exaggeration=exaggeration,
-                cfg_weight=cfg_weight,
-                temperature=temperature,
-            )
+            with _inference_model(device) as model:
+                if seed != 0:
+                    set_seed(seed, device.type)
+                wav = model.generate(
+                    text,
+                    language_id=language_code,
+                    audio_prompt_path=audio_prompt_path,
+                    exaggeration=exaggeration,
+                    cfg_weight=cfg_weight,
+                    temperature=temperature,
+                ).detach().cpu()
+                sample_rate = model.sr
 
             print("[Chatterbox] Audio generation complete.")
 
@@ -246,7 +263,7 @@ class ChatterboxTTSNode:
             # Add batch dimension: [channels, samples] -> [batch, channels, samples]
             wav = wav.unsqueeze(0)
 
-            return ({"waveform": wav, "sample_rate": model.sr},)
+            return ({"waveform": wav, "sample_rate": sample_rate},)
 
         finally:
             # Clean up temp file
